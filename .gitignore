@@ -1,0 +1,18 @@
+# Large binary assets (IPSW extracts, dyld caches, firmware images)
+assets/
+
+# Theos build artifacts
+.theos/
+packages/
+obj/
+*.deb
+
+# Frida scripts (dev/debug only)
+frida_*.js
+
+# Log files
+*.log
+
+# OS junk
+.DS_Store
+Thumbs.db
