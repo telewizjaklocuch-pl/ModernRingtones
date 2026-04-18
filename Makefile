@@ -6,7 +6,7 @@ include $(THEOS)/makefiles/common.mk
 
 TWEAK_NAME = EncoreInfinitum
 
-EncoreInfinitum_FILES = Tweak.x
+EncoreInfinitum_FILES = EIToneData.m EIPickerHooks.x EISystemHooks.x
 EncoreInfinitum_CFLAGS = -fobjc-arc
 
 ifeq ($(THEOS_PACKAGE_SCHEME),rootless)

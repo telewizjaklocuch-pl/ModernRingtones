@@ -16,3 +16,22 @@ frida_*.js
 # OS junk
 .DS_Store
 Thumbs.db
+
+# Screenshots and UI dumps (dev/debug only)
+screen*.jpg
+ui.json
+
+# Python cache
+__pycache__/
+
+# Dev/debug helper scripts
+mcp.py
+read_plist.py
+
+# Context documents (not needed for compilation)
+CONTEXT.md
+CODE_ANALYSIS.md
+
+# Old monolithic tweak (replaced by modular EI*.x / EI*.m / EI*.h)
+Tweak.x
+tweak/

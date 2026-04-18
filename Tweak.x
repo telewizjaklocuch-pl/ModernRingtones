@@ -1,4 +1,6 @@
 #import <Foundation/Foundation.h>
+#import <UIKit/UIKit.h>
+#import <objc/runtime.h>
 
 // ============================================================
 // Interface declarations
@@ -9,6 +11,7 @@
 - (id)_loadAlertTonesFromPlist;
 - (void)_playToneWithIdentifier:(NSString *)identifier;
 - (void)stopPlayingWithFadeOut:(BOOL)fadeOut;
+- (BOOL)_behavesAsRingtonePicker;
 @end
 
 @interface TLToneManager : NSObject
@@ -47,6 +50,19 @@
 
 @interface TLAlertSystemSoundController : NSObject
 + (id)_soundForAlert:(id)alert toneIdentifierForDeemphasizingAlert:(id)toneId;
+@end
+
+@interface TKTonePickerViewController : UIViewController
+- (long long)alertType;
+@end
+
+@interface TKToneClassicsTableViewController : UIViewController
+- (id)tonePickerTableViewControllerHelper;
+@end
+
+@interface TKToneClassicsPickerItem : NSObject
+- (NSString *)name;
+- (void)setName:(NSString *)name;
 @end
 
 // ============================================================
@@ -100,24 +116,16 @@ static NSArray *erRingtoneIdentifiers(void) {
     return _erRingtoneIds;
 }
 
-static NSDictionary *_erNameMap = nil;
-static NSDictionary *erNameMap(void) {
-    if (!_erNameMap) {
-        _erNameMap = @{
-            @"system:Buoyant":    @"Buoyant",
-            @"system:Dreamer":    @"Dreamer",
-            @"system:Little Bird":@"Little Bird",
-            @"system:Pond":       @"Pond",
-            @"system:Pop":        @"Pop",
-            @"system:Reflected":  @"Reflected",
-            @"system:Surge":      @"Surge",
-        };
-    }
-    return _erNameMap;
-}
-
 static BOOL isEncoreRemixTone(NSString *identifier) {
-    return erNameMap()[identifier] != nil;
+    // Avoid ObjC dictionary/set literals — on arm64e (roothide) the static
+    // __NSConstantString keys have improperly PAC-signed isa pointers, causing
+    // a SIGSEGV inside NSDictionary creation (which calls -copy/-hash on keys).
+    // Linear scan of 7 elements is fine and sends messages only to `identifier`
+    // (a system-provided string with a valid isa), not to our embedded constants.
+    for (NSString *ident in erRingtoneIdentifiers()) {
+        if ([identifier isEqualToString:ident]) return YES;
+    }
+    return NO;
 }
 
 static NSArray *_eiAlertToneIds = nil;
@@ -163,9 +171,10 @@ static void ensureLocalizedNamesLoaded(void) {
 }
 
 static NSString *eiLocalizedName(NSString *identifier) {
-    // Check EncoreRemix names first (hardcoded English, no loctable)
-    NSString *erName = erNameMap()[identifier];
-    if (erName) return erName;
+    // EncoreRemix names = identifier minus "system:" prefix (no loctable needed)
+    if (isEncoreRemixTone(identifier)) {
+        return [identifier substringFromIndex:7];
+    }
     ensureLocalizedNamesLoaded();
     return _eiLocalizedNames[identifier];
 }
@@ -202,6 +211,23 @@ static NSString *eiFilePathForIdentifier(NSString *identifier) {
 // TKTonePickerController — inject EI tones into picker data
 // ============================================================
 
+// Determine if a ClassicsVC instance is for ringtones (which includes ER tones)
+// by checking the picker helper's alertType. alertType == 1 = ringtone picker.
+static BOOL isClassicsForRingtones(id classicsVC) {
+    id helper = [classicsVC tonePickerTableViewControllerHelper];
+    return helper && [helper alertType] == 1;
+}
+
+// Per-instance flag: section split only activates after viewDidAppear to avoid
+// crashing the original viewWillAppear:, which calls scrollToRowAtIndexPath:
+// with a flat (section 0) index path.
+static char kEISplitReady;
+
+static BOOL isSplitActive(id vc) {
+    return isClassicsForRingtones(vc) &&
+           [objc_getAssociatedObject(vc, &kEISplitReady) boolValue];
+}
+
 %hook TKTonePickerController
 
 - (void)_playToneWithIdentifier:(NSString *)identifier {
@@ -214,13 +240,26 @@ static NSString *eiFilePathForIdentifier(NSString *identifier) {
     %orig;
 }
 
+// Rename the "Classic" disclosure cell to "Classic & Remixes"
+- (id)_toneClassicsPickerItemAtIndex:(NSUInteger)index withToneIdentifier:(NSString *)identifier belowTonePickerItem:(id)item {
+    id result = %orig;
+    if (result && [result respondsToSelector:@selector(setName:)]) {
+        [result setName:@"Classic & Remixes"];
+    }
+    return result;
+}
+
 - (id)_loadRingtonesFromPlist {
     id result = %orig;
     if ([result isKindOfClass:[NSDictionary class]]) {
         NSMutableDictionary *dict = [result mutableCopy];
         NSMutableArray *modern = [dict[@"modern"] mutableCopy] ?: [NSMutableArray array];
+        NSMutableArray *classic = [dict[@"classic"] mutableCopy] ?: [NSMutableArray array];
 
         NSFileManager *fm = [NSFileManager defaultManager];
+        TLToneManager *tm = [%c(TLToneManager) sharedToneManager];
+
+        // EI ringtones in the main (modern) list
         for (NSString *toneId in eiRingtoneIdentifiers()) {
             if (![modern containsObject:toneId]) {
                 NSString *path = eiFilePathForIdentifier(toneId);
@@ -229,16 +268,46 @@ static NSString *eiFilePathForIdentifier(NSString *identifier) {
                 }
             }
         }
+
+        // Sort modern alphabetically (keep <default> first)
+        BOOL hasDefault = [modern containsObject:@"<default>"];
+        if (hasDefault) [modern removeObject:@"<default>"];
+        [modern sortUsingComparator:^NSComparisonResult(NSString *a, NSString *b) {
+            NSString *nameA = [tm nameForToneIdentifier:a] ?: a;
+            NSString *nameB = [tm nameForToneIdentifier:b] ?: b;
+            return [nameA localizedCaseInsensitiveCompare:nameB];
+        }];
+        if (hasDefault) [modern insertObject:@"<default>" atIndex:0];
+
+        // Build classic array: ER tones first (sorted), then original classics (sorted).
+        // This ordering lets ClassicsVC show 2 sections by index split.
+        NSMutableArray *erTones = [NSMutableArray array];
         for (NSString *toneId in erRingtoneIdentifiers()) {
-            if (![modern containsObject:toneId]) {
+            if (![classic containsObject:toneId]) {
                 NSString *path = eiFilePathForIdentifier(toneId);
                 if (path && [fm fileExistsAtPath:path]) {
-                    [modern addObject:toneId];
+                    [erTones addObject:toneId];
                 }
             }
         }
+        [erTones sortUsingComparator:^NSComparisonResult(NSString *a, NSString *b) {
+            NSString *nameA = [tm nameForToneIdentifier:a] ?: a;
+            NSString *nameB = [tm nameForToneIdentifier:b] ?: b;
+            return [nameA localizedCaseInsensitiveCompare:nameB];
+        }];
+        // Sort original classics
+        [classic sortUsingComparator:^NSComparisonResult(NSString *a, NSString *b) {
+            NSString *nameA = [tm nameForToneIdentifier:a] ?: a;
+            NSString *nameB = [tm nameForToneIdentifier:b] ?: b;
+            return [nameA localizedCaseInsensitiveCompare:nameB];
+        }];
+        // Combine: [ER..., Classic...]
+        NSMutableArray *combined = [NSMutableArray arrayWithArray:erTones];
+        [combined addObjectsFromArray:classic];
 
         dict[@"modern"] = modern;
+        dict[@"classic"] = combined;
+        dict[@"sort"] = @NO; // We sorted ourselves; prevent picker from re-sorting
         return dict;
     }
     return result;
@@ -269,7 +338,85 @@ static NSString *eiFilePathForIdentifier(NSString *identifier) {
 %end
 
 // ============================================================
-// TLToneManager — file paths, validation, localized names
+// TKToneClassicsTableViewController — split into Remixes + Classic
+// ============================================================
+
+// The classic identifiers array is ordered: [ER tones..., Classic tones...]
+// We split into 2 sections:
+//   Section 0: "Remixes" — first erCount items in the flat array
+//   Section 1: "Classic" — remaining items
+
+%hook TKToneClassicsTableViewController
+
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
+    if (isSplitActive(self)) {
+        NSInteger erCount = (NSInteger)[erRingtoneIdentifiers() count];
+        if (erCount > 0) return 2;
+    }
+    return %orig;
+}
+
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    NSInteger total = %orig(tableView, 0);  // original flat count
+    NSInteger erCount = (NSInteger)[erRingtoneIdentifiers() count];
+
+    if (!isSplitActive(self) || erCount <= 0 || total <= erCount) return %orig;
+
+    if (section == 0) {
+        return erCount;  // Remixes
+    } else {
+        return total - erCount;  // Classic originals
+    }
+}
+
+%new
+- (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
+    if (!isSplitActive(self)) return nil;
+    if (section == 0) return @"Remixes";
+    return @"Classic";
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (!isSplitActive(self)) return %orig;
+    NSInteger erCount = (NSInteger)[erRingtoneIdentifiers() count];
+    NSInteger flatRow;
+    if (indexPath.section == 0) {
+        flatRow = indexPath.row;
+    } else {
+        flatRow = erCount + indexPath.row;
+    }
+    NSIndexPath *mapped = [NSIndexPath indexPathForRow:flatRow inSection:0];
+    return %orig(tableView, mapped);
+}
+
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (!isSplitActive(self)) { %orig; return; }
+    NSInteger erCount = (NSInteger)[erRingtoneIdentifiers() count];
+    NSInteger flatRow = (indexPath.section == 0) ? indexPath.row : erCount + indexPath.row;
+    NSIndexPath *mapped = [NSIndexPath indexPathForRow:flatRow inSection:0];
+    %orig(tableView, mapped);
+}
+
+- (void)tableView:(UITableView *)tableView willDisplayCell:(UITableViewCell *)cell forRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (!isSplitActive(self)) { %orig; return; }
+    NSInteger erCount = (NSInteger)[erRingtoneIdentifiers() count];
+    NSInteger flatRow = (indexPath.section == 0) ? indexPath.row : erCount + indexPath.row;
+    NSIndexPath *mapped = [NSIndexPath indexPathForRow:flatRow inSection:0];
+    %orig(tableView, cell, mapped);
+}
+
+- (void)viewDidAppear:(BOOL)animated {
+    %orig;
+    if (isClassicsForRingtones(self) && !isSplitActive(self)) {
+        objc_setAssociatedObject(self, &kEISplitReady, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        self.title = @"Classic & Remixes";
+        UITableView *tv = [self.view isKindOfClass:[UITableView class]] ? (UITableView *)self.view : nil;
+        if (tv) [tv reloadData];
+    }
+}
+
+%end
+
 // ============================================================
 
 %hook TLToneManager

@@ -47,6 +47,13 @@ prepare_layout() {
     cp "$RES_DIR/Vibrations/"*.plist "$vibrations_dir/"
     echo "  Vibrations: $(ls -1 "$vibrations_dir/"*.plist 2>/dev/null | wc -l)"
 
+    # Also deploy to system Synchronized path for native ringtone vibration support
+    # (rootful only — on rootless /System is read-only)
+    local sync_dir="$layout_dir/System/Library/PrivateFrameworks/ToneLibrary.framework/Vibrations/Synchronized"
+    mkdir -p "$sync_dir"
+    cp "$RES_DIR/Vibrations/"*-EncoreInfinitum.plist "$sync_dir/"
+    echo "  Synchronized: $(ls -1 "$sync_dir/"*.plist 2>/dev/null | wc -l)"
+
     # Loctable (localized names)
     cp "$RES_DIR/TL-EncoreInfinitum.loctable" "$ei_dir/"
     echo "  Loctable: OK"
@@ -70,11 +77,14 @@ build_variant() {
     mkdir -p "$build_dir"
 
     # Copy tweak source
-    cp "$SRC_DIR/Tweak.x" "$build_dir/"
+    cp "$SRC_DIR"/EIToneData.h "$build_dir/"
+    cp "$SRC_DIR"/EIToneData.m "$build_dir/"
+    cp "$SRC_DIR"/EIPickerHooks.x "$build_dir/"
+    cp "$SRC_DIR"/EISystemHooks.x "$build_dir/"
     cp "$SRC_DIR/Makefile" "$build_dir/"
     cp "$SRC_DIR/control" "$build_dir/"
     cp "$SRC_DIR/EncoreInfinitum.plist" "$build_dir/"
-    sed -i 's/\r$//' "$build_dir/control" "$build_dir/Tweak.x" "$build_dir/Makefile"
+    sed -i 's/\r$//' "$build_dir/control" "$build_dir"/EI*.h "$build_dir"/EI*.m "$build_dir"/EI*.x "$build_dir/Makefile"
 
     # Prepare layout
     echo "Preparing layout..."
