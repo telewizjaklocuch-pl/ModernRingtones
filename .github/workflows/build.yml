@@ -1,0 +1,37 @@
+name: Build EncoreInfinitum (Rootless ARM64)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Set up Theos
+        uses: Randomblock1/theos-action@v1
+        with:
+          theos-dir: theos
+
+      - name: Build packages
+        env:
+          THEOS: ${{ github.workspace }}/theos
+        run: |
+          chmod +x build.sh
+          bash ./build.sh
+          test -s packages/EncoreInfinitum-rootless-arm64.deb
+
+      - name: Upload Rootless ARM64 package
+        uses: actions/upload-artifact@v4
+        with:
+          name: EncoreInfinitum-Rootless-ARM64
+          path: packages/EncoreInfinitum-rootless-arm64.deb
+          if-no-files-found: error
+          
